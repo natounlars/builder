@@ -1,0 +1,58 @@
+# 触发器：手动或每周日
+trigger: none
+schedules:
+- cron: "0 2 * * 0"   # 每周日 02:00 UTC
+  branches:
+    include: [ main ]
+  always: true
+
+# 使用 Azure 大磁盘 macOS runner
+pool:
+  vmImage: 'macOS-latest-large'   # 8 vCPU / 32 GB / 150 GB SSD
+
+variables:
+- group: chromiumcache            # 可选，存放 Blob SAS
+- name: SCCACHE_DIR
+  value: $(Pipeline.Workspace)/sccache
+- name: SCCACHE_CACHE_SIZE
+  value: 8G
+
+steps:
+# 1. 安装工具
+- script: |
+    brew install sccache
+    git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git
+    echo "##vso[task.prependpath]$(Build.SourcesDirectory)/depot_tools"
+  displayName: Install depot_tools & sccache
+
+# 2. 拉最新源码（浅克隆）
+- script: |
+    mkdir chromium && cd chromium
+    fetch --nohooks --no-history ios
+    gclient sync --nohooks --no-history
+  displayName: Fetch Chromium iOS
+
+# 3. 官方一键 GN（device Release）
+- script: |
+    cd chromium/src
+    ios/build/tools/setup-gn.py --target-device ios --configuration release
+  displayName: Setup GN (Release-iphoneos)
+
+# 4. 编译
+- script: |
+    cd chromium/src
+    autoninja -C out/Release-iphoneos ios_chrome
+  displayName: Ninja build ios_chrome
+
+# 5. 打包未签名 ipa
+- script: |
+    cd chromium/src/out/Release-iphoneos
+    mkdir Payload
+    cp -R ios_chrome.app Payload/
+    zip -r chromium-ios-unsigned.ipa Payload
+  displayName: Package unsigned IPA
+
+# 6. 上传产物
+- publish: chromium/src/out/Release-iphoneos/chromium-ios-unsigned.ipa
+  artifact: ipa
+  displayName: Upload IPA
